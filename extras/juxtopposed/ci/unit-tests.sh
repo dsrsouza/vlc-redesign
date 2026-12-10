@@ -176,6 +176,11 @@ echo "== Linux updater package names (format, architecture, add-ons and version)
 g++ -std=c++17 -O1 -Wall -Wextra $san -I. extras/juxtopposed/linux-update-package-test.cpp -o "$out/linux-update-package-test"
 "$out/linux-update-package-test"
 
+echo "== Linux verified package downloads (checksums, filenames and atomic saves)"
+g++ -std=c++17 -O1 -Wall -Wextra $san -fPIC -I. $(pkg-config --cflags Qt6Core) \
+    extras/juxtopposed/linux-package-download-test.cpp $(pkg-config --libs Qt6Core) -o "$out/linux-package-download-test"
+"$out/linux-package-download-test"
+
 echo "== the updater's files: on the disk before they take their name (QSaveFile)"
 # (no sanitizer: the probe of the system's calls is preloaded first)
 gcc -shared -fPIC -O1 -Wall extras/juxtopposed/sync-probe.c -o "$out/sync-probe.so" -ldl

@@ -15,6 +15,10 @@ what you see first, with the technical details after. Based on VLC `4.0.0-dev`, 
 
 ## [Unreleased]
 
+### Added
+
+- **Linux updates:** RPM and DEB installations can download their matching packages and installed Live TV add-on after checking the release signature and checksums, then install them manually with the system package manager.
+
 ### Fixed
 
 - **Linux updates:** the update check looks for the installed package format and architecture, including the matching Live TV add-on if installed; downloads open the matching release instead of a newer incompatible release.

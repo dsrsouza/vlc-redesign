@@ -104,6 +104,7 @@ Rectangle {
                         return qsTr("Downloading VLC Redesign %1… %2%").arg(RedesignUpdater.latestVersion)
                                                                     .arg(Math.round(RedesignUpdater.progress * 100))
                     case RedesignUpdater.Preparing: return qsTr("Preparing VLC Redesign %1…").arg(RedesignUpdater.latestVersion)
+                    case RedesignUpdater.PackageDownloaded: return qsTr("Update packages downloaded")
                     case RedesignUpdater.Ready: return qsTr("VLC Redesign %1 is ready").arg(RedesignUpdater.latestVersion)
                     case RedesignUpdater.Failed: return qsTr("Couldn't update")
                     default: return ""
@@ -155,9 +156,13 @@ Rectangle {
                            : qsTr("You have %1.").arg(RedesignUpdater.currentVersion)
                 case RedesignUpdater.Downloading:
                 case RedesignUpdater.Preparing:
-                    return RedesignUpdater.smallUpdate
+                    return RedesignUpdater.canDownloadPackage
+                           ? qsTr("Packages are checked before being saved to Downloads.")
+                           : RedesignUpdater.smallUpdate
                            ? qsTr("Only what changed: keep watching, it's checked in the background.")
                            : qsTr("VLC Redesign will close, update and open again where you were.")
+                case RedesignUpdater.PackageDownloaded:
+                    return qsTr("Packages verified and saved. Install them with your package manager.")
                 case RedesignUpdater.Ready:
                     // (what kept "Restart now" from restarting: other windows are open)
                     return RedesignUpdater.errorText.length > 0
@@ -195,7 +200,7 @@ Rectangle {
             id: readyButtons
             Layout.fillWidth: true
             Layout.topMargin: VLCStyle.dp(6, VLCStyle.scale)
-            visible: root.state === RedesignUpdater.Ready
+            visible: root.state === RedesignUpdater.Ready || root.state === RedesignUpdater.PackageDownloaded
             spacing: VLCStyle.dp(8, VLCStyle.scale)
 
             Item { Layout.fillWidth: true }
@@ -207,8 +212,9 @@ Rectangle {
 
             Widgets.RedesignButton {
                 accent: true
-                text: qsTr("Restart now")
-                onClicked: RedesignUpdater.restartNow()
+                text: root.state === RedesignUpdater.PackageDownloaded ? qsTr("Open folder") : qsTr("Restart now")
+                onClicked: root.state === RedesignUpdater.PackageDownloaded
+                           ? RedesignUpdater.openPackageFolder() : RedesignUpdater.restartNow()
             }
         }
 
@@ -239,8 +245,10 @@ Rectangle {
                       : !RedesignUpdater.canInstall ? qsTr("Download")
                       : RedesignUpdater.updateSize > 0 ? qsTr("Update now · %1").arg(root.megabytes(RedesignUpdater.updateSize))
                       : qsTr("Update now")
-                onClicked: root.state === RedesignUpdater.Failed || !RedesignUpdater.canInstall
-                           ? RedesignUpdater.openReleasePage() : RedesignUpdater.install()
+                onClicked: root.state === RedesignUpdater.Failed ? RedesignUpdater.openReleasePage()
+                           : RedesignUpdater.canInstall ? RedesignUpdater.install()
+                           : RedesignUpdater.canDownloadPackage ? RedesignUpdater.downloadPackage()
+                           : RedesignUpdater.openReleasePage()
             }
         }
     }

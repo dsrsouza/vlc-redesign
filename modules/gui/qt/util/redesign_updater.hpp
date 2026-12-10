@@ -18,6 +18,7 @@
 #include <memory>
 
 class QJsonArray;
+class QTemporaryDir;
 
 #include "qt.hpp"
 
@@ -54,6 +55,7 @@ class RedesignUpdater : public QObject
     Q_PROPERTY(QString summary READ summary NOTIFY stateChanged FINAL)
     Q_PROPERTY(QString errorText READ errorText NOTIFY stateChanged FINAL)
     Q_PROPERTY(bool canInstall READ canInstall NOTIFY stateChanged FINAL)
+    Q_PROPERTY(bool canDownloadPackage READ canDownloadPackage NOTIFY stateChanged FINAL)
     // the update is a small one, put in place without the installer
     Q_PROPERTY(bool smallUpdate READ smallUpdate NOTIFY stateChanged FINAL)
     // bytes to download, 0 when unknown
@@ -86,7 +88,8 @@ public:
         Preparing,
         // they wait for VLC to restart or to close
         Ready,
-        Failed
+        Failed,
+        PackageDownloaded
     };
     Q_ENUM(State)
 
@@ -100,6 +103,7 @@ public:
     QString summary() const { return m_summary; }
     QString errorText() const { return m_error; }
     bool canInstall() const;
+    bool canDownloadPackage() const;
     bool smallUpdate() const;
     qint64 updateSize() const;
     double progress() const { return m_progress; }
@@ -141,6 +145,8 @@ public slots:
     void check(bool manual = true);
     void openReleasePage();
     void install();
+    void downloadPackage();
+    void openPackageFolder();
     // the staged update: in place now, and VLC opens again where it was
     void restartNow();
     void skipThisVersion();
@@ -175,6 +181,9 @@ private:
     void useChecksums(const QByteArray &sums, const QString &assetName,
                       const std::function<void(const QString &)> &next);
     void downloadInstaller(const QString &expectedSha256);
+#ifdef __linux__
+    void downloadPackageAt(int index, const std::shared_ptr<QTemporaryDir> &folder);
+#endif
     void launchInstaller(const QString &path);
     bool launchHelper(bool relaunch);
     void applyOnExit();
@@ -221,6 +230,8 @@ private:
     // the small updates from this version to the newest, in their order
     // (empty: none, the installer then), and their size together
     QList<UpdateStep> m_steps;
+    QList<UpdateStep> m_packageAssets;
+    QString m_packageFolder;
     qint64 m_deltaSize = 0;
     // the files the small updates of this download take away (stageStep)
     std::shared_ptr<QMap<QString, QString>> m_removed;

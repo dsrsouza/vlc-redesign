@@ -53,6 +53,8 @@
 #elif defined(__linux__)
 # include <cstdio>
 # include "util/redesign_linux_package.hpp"
+# include "util/redesign_linux_download.hpp"
+# include <QTemporaryDir>
 # include "util/redesign_update_key.h"
 # include "util/redesign_update_verify.h"
 #elif defined(__APPLE__)
@@ -298,6 +300,18 @@ QString linuxAssetName(const QString &version, bool liveTv = false)
     return QString::fromStdString(RedesignLinuxPackage::assetName(linuxPackageFormat(), version.toStdString(), arm64, liveTv));
 }
 
+bool nativeLinuxPackage()
+{
+    const Format format = linuxPackageFormat();
+    return format == Format::Deb || format == Format::Rpm;
+}
+
+bool linuxLiveTvInstalled()
+{
+    return nativeLinuxPackage()
+        && QFileInfo::exists(QStringLiteral("/opt/vlc-redesign/lib/vlc/plugins/misc/libiptv_plugin.so"));
+}
+
 bool linuxHasOwnPackage(const QJsonObject &release)
 {
     QString version = release.value(QLatin1String("tag_name")).toString();
@@ -307,8 +321,7 @@ bool linuxHasOwnPackage(const QJsonObject &release)
     if (expected.isEmpty())
         return false;
     const Format format = linuxPackageFormat();
-    const bool distro = format == Format::Deb || format == Format::Rpm;
-    const bool needsTv = distro && QFileInfo::exists(QStringLiteral("/opt/vlc-redesign/lib/vlc/plugins/misc/libiptv_plugin.so"));
+    const bool needsTv = linuxLiveTvInstalled();
     const QString tvName = needsTv ? linuxAssetName(version, true) : QString();
     bool found = false, tv = !needsTv, sums = false, sig = false;
     for (const QJsonValue asset : release.value(QLatin1String("assets")).toArray()) {
@@ -1064,6 +1077,22 @@ bool RedesignUpdater::canInstall() const
            || (isInstalledCopy() && !m_inPlaceFailed && !m_installerUrl.isEmpty() && !m_sumsUrl.isEmpty());
 }
 
+bool RedesignUpdater::canDownloadPackage() const
+{
+#ifdef __linux__
+    if (!nativeLinuxPackage() || m_sumsUrl.isEmpty() || m_sigUrl.isEmpty()
+        || m_packageAssets.size() != (linuxLiveTvInstalled() ? 2 : 1))
+        return false;
+    for (const UpdateStep &asset : m_packageAssets) {
+        if (asset.size <= 0 || asset.size > qint64(512) * 1024 * 1024)
+            return false;
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
 qint64 RedesignUpdater::updateSize() const
 {
     if (smallUpdate())
@@ -1081,6 +1110,7 @@ bool RedesignUpdater::showBanner() const
     case Downloading:
     case Preparing:
     case Ready:
+    case PackageDownloaded:
         return true;
     case Checking:
     case UpToDate:
@@ -1232,6 +1262,8 @@ void RedesignUpdater::onRelease(int status, const QByteArray &body)
     m_installerSize = 0;
     m_sumsUrl.clear();
     m_sigUrl.clear();
+    m_packageAssets.clear();
+    m_packageFolder.clear();
 #ifdef __APPLE__
     bool ownPackage = false;
     // (the zip of the application, taken before the disk image)
@@ -1261,6 +1293,20 @@ void RedesignUpdater::onRelease(int status, const QByteArray &body)
             m_installerUrl = url;
             m_installerName = name;
             m_installerSize = size;
+            if (nativeLinuxPackage()) {
+                UpdateStep asset;
+                asset.name = name;
+                asset.url = url;
+                asset.size = size;
+                m_packageAssets.append(asset);
+            }
+        }
+        else if (linuxLiveTvInstalled() && name == linuxAssetName(m_latestVersion, true)) {
+            UpdateStep asset;
+            asset.name = name;
+            asset.url = url;
+            asset.size = size;
+            m_packageAssets.append(asset);
         }
 #elif defined(__APPLE__)
         else if (name.endsWith(QLatin1String(ownArchiveSuffix), Qt::CaseInsensitive)) {
@@ -1293,6 +1339,12 @@ void RedesignUpdater::onRelease(int status, const QByteArray &body)
         m_installerName = archiveName;
         m_installerSize = archiveSize;
     }
+#endif
+#ifdef __linux__
+    // A duplicate asset must not stand in for the missing add-on.
+    if (m_packageAssets.size() == 2
+        && m_packageAssets[0].name == m_packageAssets[1].name)
+        m_packageAssets.clear();
 #endif
     msg_Dbg(m_intf, "update check: the newest release for this system is %s (this copy: %s)",
             qtu(m_latestVersion), qtu(currentVersion()));
@@ -1501,7 +1553,14 @@ void RedesignUpdater::withChecksum(const QString &assetName, const QString &vers
         }
         // The signed checksums name the files of one version: never those
         // of another (signed) release published under this one's tag
-        if (!assetName.startsWith(QStringLiteral("vlc-redesign-%1-").arg(version), Qt::CaseInsensitive)) {
+        bool versionMatches = assetName.startsWith(QStringLiteral("vlc-redesign-%1-").arg(version), Qt::CaseInsensitive);
+#ifdef __linux__
+        // DEB and optional Live TV packages use different filename patterns.
+        if (nativeLinuxPackage())
+            versionMatches = assetName == linuxAssetName(version)
+                             || assetName == linuxAssetName(version, true);
+#endif
+        if (!versionMatches) {
             msg_Warn(m_intf, "update to %s: %s is not a file of that version", qtu(version), qtu(assetName));
             setState(Failed, unsignedError);
             return;
@@ -1582,6 +1641,102 @@ static std::function<void(qint64, qint64)> progressTo(RedesignUpdater *updater, 
                 set(percent / 100.0);
         }, Qt::QueuedConnection);
     };
+}
+
+void RedesignUpdater::downloadPackage()
+{
+#ifdef __linux__
+    if (m_state != Available || !canDownloadPackage())
+        return;
+    const QString downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (downloads.isEmpty() || !QFileInfo(downloads).isDir()) {
+        setState(Failed, qtr("The Downloads folder is unavailable."));
+        return;
+    }
+    auto folder = std::make_shared<QTemporaryDir>(downloads + QStringLiteral("/vlc-redesign-update-XXXXXX"));
+    if (!folder->isValid()) {
+        setState(Failed, qtr("The update files couldn't be saved."));
+        return;
+    }
+    ++m_attempt;
+    m_manual = true;
+    m_dismissed = false;
+    setProgress(0);
+    setState(Downloading);
+    downloadPackageAt(0, folder);
+#endif
+}
+
+#ifdef __linux__
+void RedesignUpdater::downloadPackageAt(int index, const std::shared_ptr<QTemporaryDir> &folder)
+{
+    const quint64 attempt = m_attempt;
+    const UpdateStep asset = m_packageAssets.at(index);
+    withChecksum(asset.name, m_latestVersion, m_sumsUrl, m_sigUrl,
+                 [this, attempt, index, asset, folder](const QString &sha) {
+        if (attempt != m_attempt)
+            return;
+        HttpRequest request = githubRequest(asset.url, 512 * 1024 * 1024, downloadStepMs);
+        request.deadlineMs = downloadDeadlineMs;
+        const int count = m_packageAssets.size();
+        request.progress = progressTo(this, asset.size, [this, attempt, index, count](double p) {
+            if (attempt == m_attempt)
+                setProgress((index + p) / count);
+        });
+        m_cancel = httpRequestAsync(this, std::move(request),
+            [this, attempt, index, asset, folder, sha](const HttpResponse &response) {
+            if (attempt != m_attempt)
+                return;
+            m_cancel = {};
+            if (!response.error.isEmpty() || response.status != 200) {
+                setState(Failed, qtr("The download failed. Check your connection and try again."));
+                return;
+            }
+            setState(Preparing);
+            const QByteArray body = response.body;
+            auto error = std::make_shared<QString>();
+            runInBackground(this, [folder, asset, body, sha, error]() {
+                // A new private directory, an exact known filename, and an
+                // atomic non-executable file. Nothing here runs a package.
+                using namespace RedesignLinuxDownload;
+                const Result result = savePackage(folder->path(), asset.name, body, sha);
+                if (result == Result::BadChecksum)
+                    *error = qtr("The update doesn't match its checksum, so it wasn't used.");
+                else if (result != Result::Saved)
+                    *error = qtr("The update files couldn't be saved.");
+            }, [this, attempt, index, folder, error]() {
+                if (attempt != m_attempt)
+                    return;
+                if (!error->isEmpty()) {
+                    setState(Failed, *error);
+                    return;
+                }
+                if (index + 1 < m_packageAssets.size()) {
+                    setState(Downloading);
+                    downloadPackageAt(index + 1, folder);
+                    return;
+                }
+                // Only keep the directory after every package was verified.
+                folder->setAutoRemove(false);
+                m_packageFolder = folder->path();
+                setProgress(1);
+                setState(PackageDownloaded);
+            });
+        });
+    });
+}
+#endif
+
+void RedesignUpdater::openPackageFolder()
+{
+    if (m_state != PackageDownloaded)
+        return;
+    if (!QFileInfo(m_packageFolder).isDir()
+        || !QDesktopServices::openUrl(QUrl::fromLocalFile(m_packageFolder))) {
+        setState(Failed, qtr("The update folder couldn't be opened."));
+        return;
+    }
+    setState(Idle);
 }
 
 // One small update of the way (m_steps[index]; `before`: the bytes of the

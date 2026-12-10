@@ -312,6 +312,7 @@ T.Popup {
                                 case RedesignUpdater.Downloading:
                                     return qsTr("Downloading the update… %1%").arg(Math.round(RedesignUpdater.progress * 100))
                                 case RedesignUpdater.Preparing: return qsTr("Preparing the update…")
+                                case RedesignUpdater.PackageDownloaded: return qsTr("Packages verified and saved. Install them with your package manager.")
                                 // (or what kept "Restart now" from restarting: other windows are open)
                                 case RedesignUpdater.Ready:
                                     return RedesignUpdater.errorText.length > 0
@@ -343,7 +344,8 @@ T.Popup {
                         Layout.column: header._wide ? 2 : 1
                         Layout.alignment: Qt.AlignTop | Qt.AlignLeft
                         accent: RedesignUpdater.state === RedesignUpdater.Available || RedesignUpdater.state === RedesignUpdater.Ready
-                        text: RedesignUpdater.state === RedesignUpdater.Ready ? qsTr("Restart now")
+                        text: RedesignUpdater.state === RedesignUpdater.PackageDownloaded ? qsTr("Open folder")
+                              : RedesignUpdater.state === RedesignUpdater.Ready ? qsTr("Restart now")
                               : RedesignUpdater.state === RedesignUpdater.Available
                                 ? (RedesignUpdater.canInstall ? qsTr("Update now") : qsTr("Download"))
                                 : qsTr("Check for updates")
@@ -351,12 +353,16 @@ T.Popup {
                                  && RedesignUpdater.state !== RedesignUpdater.Downloading
                                  && RedesignUpdater.state !== RedesignUpdater.Preparing
                         onClicked: {
-                            if (RedesignUpdater.state === RedesignUpdater.Ready)
+                            if (RedesignUpdater.state === RedesignUpdater.PackageDownloaded)
+                                RedesignUpdater.openPackageFolder()
+                            else if (RedesignUpdater.state === RedesignUpdater.Ready)
                                 RedesignUpdater.restartNow()
                             else if (RedesignUpdater.state !== RedesignUpdater.Available)
                                 RedesignUpdater.check(true)
                             else if (RedesignUpdater.canInstall)
                                 RedesignUpdater.install()
+                            else if (RedesignUpdater.canDownloadPackage)
+                                RedesignUpdater.downloadPackage()
                             else
                                 RedesignUpdater.openReleasePage()
                         }
