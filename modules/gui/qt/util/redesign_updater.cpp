@@ -52,6 +52,7 @@
 # include "util/redesign_update_verify.h"
 #elif defined(__linux__)
 # include <cstdio>
+# include "util/redesign_linux_package.hpp"
 # include "util/redesign_update_key.h"
 # include "util/redesign_update_verify.h"
 #elif defined(__APPLE__)
@@ -251,28 +252,94 @@ HelperRun runHelper(const QStringList &args, qint64 limitMs)
         run.err = errors.readAll();
     return run;
 }
-#elif defined(__linux__)
-// Linux updates the AppImage it runs from (the release's AppImage of this
-// architecture, put in its place); the other packages open the release page
+#endif
+
+#ifdef __linux__
+using RedesignLinuxPackage::Format;
+QString runningAppImage();
+bool trustedUrl(const QString &address);
+
+// The package owns its marker, not a variable inherited from another app.
+Format linuxPackageFormat()
+{
+    static const Format format = [] {
+        if (!runningAppImage().isEmpty())
+            return Format::AppImage;
+        const QString self = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
+        if (self.startsWith(QLatin1String("/app/vlc-redesign/"))
+            && QFileInfo::exists(QStringLiteral("/.flatpak-info"))) {
+            QSettings info(QStringLiteral("/.flatpak-info"), QSettings::IniFormat);
+            if (info.value(QStringLiteral("Application/name")).toString() == QLatin1String("org.kuchisofts.VLCRedesign"))
+                return Format::Flatpak;
+        }
+        if (self.startsWith(QLatin1String("/opt/vlc-redesign/"))) {
+            QFile marker(QStringLiteral("/opt/vlc-redesign/.vlc-redesign-package-format"));
+            if (marker.open(QIODevice::ReadOnly)) {
+                const QByteArray type = marker.read(16).trimmed();
+                if (type == "rpm")
+                    return Format::Rpm;
+                if (type == "deb")
+                    return Format::Deb;
+            }
+            return Format::Unknown;
+        }
+        return Format::Portable;
+    }();
+    return format;
+}
+
+QString linuxAssetName(const QString &version, bool liveTv = false)
+{
 # if defined(__aarch64__)
-const char installerSuffix[] = "-aarch64.AppImage";
+    constexpr bool arm64 = true;
 # else
-const char installerSuffix[] = "-x86_64.AppImage";
+    constexpr bool arm64 = false;
 # endif
+    return QString::fromStdString(RedesignLinuxPackage::assetName(linuxPackageFormat(), version.toStdString(), arm64, liveTv));
+}
+
+bool linuxHasOwnPackage(const QJsonObject &release)
+{
+    QString version = release.value(QLatin1String("tag_name")).toString();
+    if (version.startsWith('v'))
+        version = version.mid(1);
+    const QString expected = linuxAssetName(version);
+    if (expected.isEmpty())
+        return false;
+    const Format format = linuxPackageFormat();
+    const bool distro = format == Format::Deb || format == Format::Rpm;
+    const bool needsTv = distro && QFileInfo::exists(QStringLiteral("/opt/vlc-redesign/lib/vlc/plugins/misc/libiptv_plugin.so"));
+    const QString tvName = needsTv ? linuxAssetName(version, true) : QString();
+    bool found = false, tv = !needsTv, sums = false, sig = false;
+    for (const QJsonValue asset : release.value(QLatin1String("assets")).toArray()) {
+        const QJsonObject a = asset.toObject();
+        if (!trustedUrl(a.value(QLatin1String("browser_download_url")).toString())
+            || a.value(QLatin1String("size")).toInteger() <= 0)
+            continue;
+        const QString name = a.value(QLatin1String("name")).toString();
+        found |= name == expected;
+        tv |= needsTv && name == tvName;
+        sums |= name == QLatin1String(sumsName);
+        sig |= name == QLatin1String(sumsSignatureName);
+    }
+    return found && tv && (format == Format::AppImage || (sums && sig));
+}
 #endif
 
 // Whether a release carries this build's package: its installer (Windows),
 // its AppImage (Linux) or its disk image (macOS) of this architecture
 bool hasOwnPackage(const QJsonObject &release)
 {
-#if defined(_WIN32) || defined(__linux__)
+#ifdef __linux__
+    return linuxHasOwnPackage(release);
+#elif defined(_WIN32)
     const QLatin1String suffix(installerSuffix);
 #elif defined(__APPLE__)
     const QLatin1String suffix(ownPackageSuffix);
 #else
     return false;
 #endif
-#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__)
     for (const QJsonValue asset : release.value(QLatin1String("assets")).toArray()) {
         const QString name = asset.toObject().value(QLatin1String("name")).toString();
         if (name.endsWith(suffix, Qt::CaseInsensitive))
@@ -872,11 +939,16 @@ QString RedesignUpdater::platformName() const
 # else
     QString name = QStringLiteral("Linux x86_64");
 # endif
-    // the package it runs from, when it says so
-    if (!runningAppImage().isEmpty())
-        name += QStringLiteral(" · AppImage");
-    else if (qEnvironmentVariableIsSet("FLATPAK_ID"))
-        name += QStringLiteral(" · Flatpak");
+    // The Linux package is identified by its own files.
+#ifdef __linux__
+    switch (linuxPackageFormat()) {
+    case Format::AppImage: name += QStringLiteral(" · AppImage"); break;
+    case Format::Rpm: name += QStringLiteral(" · RPM"); break;
+    case Format::Deb: name += QStringLiteral(" · DEB"); break;
+    case Format::Flatpak: name += QStringLiteral(" · Flatpak"); break;
+    default: break;
+    }
+#endif
     return name;
 #endif
 }
@@ -1143,6 +1215,14 @@ void RedesignUpdater::onRelease(int status, const QByteArray &body)
     }
     m_intf->mainSettings->setValue(keyLastCheck, QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
 
+#ifdef __linux__
+    // The single-release response used by older servers follows the same rule.
+    if (release.value(QLatin1String("draft")).toBool()
+        || release.value(QLatin1String("prerelease")).toBool() || !hasOwnPackage(release)) {
+        setState(UpToDate);
+        return;
+    }
+#endif
     m_latestVersion = tag.startsWith('v') ? tag.mid(1) : tag;
     m_releaseTitle = release.value(QLatin1String("name")).toString();
     m_summary = summarise(release.value(QLatin1String("body")).toString());
@@ -1177,7 +1257,7 @@ void RedesignUpdater::onRelease(int status, const QByteArray &body)
             m_installerSize = size;
         }
 #elif defined(__linux__)
-        else if (name.endsWith(QLatin1String(installerSuffix), Qt::CaseInsensitive)) {
+        else if (name == linuxAssetName(m_latestVersion)) {
             m_installerUrl = url;
             m_installerName = name;
             m_installerSize = size;
@@ -1329,7 +1409,14 @@ void RedesignUpdater::findSteps(const QJsonArray &releases)
 
 void RedesignUpdater::openReleasePage()
 {
-    // Always the page the project names, not a URL from the release data
+    // Always the page the project names, not a URL from the release data.
+#ifdef __linux__
+    // A newer release may have only an AppImage; use the selected release.
+    if (m_state == Available && RedesignLinuxPackage::releaseVersion(m_latestVersion.toStdString())) {
+        QDesktopServices::openUrl(QUrl(QStringLiteral(VLC_REDESIGN_REPO_URL "/releases/tag/v") + m_latestVersion));
+        return;
+    }
+#endif
     QDesktopServices::openUrl(QUrl(QString::fromLatin1(latestReleasePage)));
 }
 

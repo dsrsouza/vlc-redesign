@@ -436,8 +436,15 @@ rpm="$out/vlc-redesign-$version-1.$arch.rpm"
 deb_tv="$out/vlc-redesign-livetv_${version}_$deb_arch.deb"
 rpm_tv="$out/vlc-redesign-livetv-$version-1.$arch.rpm"
 rm -f "$deb" "$rpm" "$deb_tv" "$rpm_tv"
+# The installed executable can identify its own package without guessing
+# from the distro or inheriting an environment variable from another app.
+marker="$b/.vlc-redesign-package-format"
+printf 'deb\n' > "$marker"
+chmod 644 "$marker"
 "$nfpm" package --config "$stage/nfpm.yaml" --packager deb --target "$deb"
+printf 'rpm\n' > "$marker"
 "$nfpm" package --config "$stage/nfpm.yaml" --packager rpm --target "$rpm"
+rm -f "$marker"
 "$nfpm" package --config "$stage/nfpm-livetv.yaml" --packager deb --target "$deb_tv"
 "$nfpm" package --config "$stage/nfpm-livetv.yaml" --packager rpm --target "$rpm_tv"
 # (the AppImage, the tarball and the Flatpak are one file each: there Live TV
