@@ -354,6 +354,10 @@ contents:
   - src: $b
     dst: /opt/vlc-redesign
     type: tree
+  - src: $stage/package-format
+    dst: /opt/vlc-redesign/.package-format
+    file_info:
+      mode: 0644
   - src: $stage/launcher
     dst: /usr/bin/vlc-redesign
     file_info:
@@ -436,7 +440,9 @@ rpm="$out/vlc-redesign-$version-1.$arch.rpm"
 deb_tv="$out/vlc-redesign-livetv_${version}_$deb_arch.deb"
 rpm_tv="$out/vlc-redesign-livetv-$version-1.$arch.rpm"
 rm -f "$deb" "$rpm" "$deb_tv" "$rpm_tv"
+printf 'deb\n' > "$stage/package-format"
 "$nfpm" package --config "$stage/nfpm.yaml" --packager deb --target "$deb"
+printf 'rpm\n' > "$stage/package-format"
 "$nfpm" package --config "$stage/nfpm.yaml" --packager rpm --target "$rpm"
 "$nfpm" package --config "$stage/nfpm-livetv.yaml" --packager deb --target "$deb_tv"
 "$nfpm" package --config "$stage/nfpm-livetv.yaml" --packager rpm --target "$rpm_tv"

@@ -15,6 +15,10 @@ what you see first, with the technical details after. Based on VLC `4.0.0-dev`, 
 
 ## [Unreleased]
 
+### Fixed
+
+- **Linux package updates:** RPM, DEB and Flatpak installations check for releases of their own package format and architecture, and open the matching release for installation with the package manager.
+
 ## [0.9.5] · 2026-12-07
 
 An update release of every app: the theme editor (17 themes to start from, your own colors, fonts and icons

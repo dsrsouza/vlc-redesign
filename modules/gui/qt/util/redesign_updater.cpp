@@ -263,8 +263,19 @@ const char installerSuffix[] = "-x86_64.AppImage";
 
 // Whether a release carries this build's package: its installer (Windows),
 // its AppImage (Linux) or its disk image (macOS) of this architecture
+#ifdef __linux__
+enum class LinuxPackage { Other, Rpm, Deb, Flatpak };
+LinuxPackage linuxPackage();
+bool matchingLinuxRelease(const QJsonObject &release, LinuxPackage package);
+#endif
+
 bool hasOwnPackage(const QJsonObject &release)
 {
+#ifdef __linux__
+    const LinuxPackage package = linuxPackage();
+    if (package != LinuxPackage::Other)
+        return matchingLinuxRelease(release, package);
+#endif
 #if defined(_WIN32) || defined(__linux__)
     const QLatin1String suffix(installerSuffix);
 #elif defined(__APPLE__)
@@ -633,6 +644,88 @@ bool prepareHelper(const QString &dir)
 }
 #endif
 
+#ifdef __linux__
+// Package markers belong to the package, not to the user's environment.
+LinuxPackage linuxPackage()
+{
+    const QString self = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
+    if (self == QLatin1String("/opt/vlc-redesign/bin/vlc")) {
+        QFile marker(QStringLiteral("/opt/vlc-redesign/.package-format"));
+        if (marker.open(QIODevice::ReadOnly)) {
+            const QByteArray format = marker.read(16).trimmed();
+            if (format == "rpm" && marker.atEnd())
+                return LinuxPackage::Rpm;
+            if (format == "deb" && marker.atEnd())
+                return LinuxPackage::Deb;
+        }
+    }
+    if (self.startsWith(QLatin1String("/app/")) && QFileInfo::exists(QStringLiteral("/.flatpak-info"))) {
+        const QSettings info(QStringLiteral("/.flatpak-info"), QSettings::IniFormat);
+        if (info.value(QStringLiteral("Application/name")).toString()
+                == QLatin1String("org.kuchisofts.VLCRedesign"))
+            return LinuxPackage::Flatpak;
+    }
+    return LinuxPackage::Other;
+}
+
+bool linuxReleaseTag(const QString &tag)
+{
+    static const QRegularExpression pattern(QStringLiteral("\\Av[0-9]+\\.[0-9]+\\.[0-9]+\\z"));
+    return pattern.match(tag).hasMatch();
+}
+
+// An installed Live TV add-on depends on the exact version of the main package.
+bool matchingLinuxRelease(const QJsonObject &release, LinuxPackage package)
+{
+    const QString tag = release.value(QLatin1String("tag_name")).toString();
+    if (!linuxReleaseTag(tag))
+        return false;
+    const QString version = tag.mid(1);
+#if defined(__aarch64__)
+    const QString arch = QStringLiteral("aarch64");
+    const QString debArch = QStringLiteral("arm64");
+#else
+    const QString arch = QStringLiteral("x86_64");
+    const QString debArch = QStringLiteral("amd64");
+#endif
+    QString name, addon;
+    switch (package) {
+    case LinuxPackage::Rpm:
+        name = QStringLiteral("vlc-redesign-%1-1.%2.rpm").arg(version, arch);
+        addon = QStringLiteral("vlc-redesign-livetv-%1-1.%2.rpm").arg(version, arch);
+        break;
+    case LinuxPackage::Deb:
+        name = QStringLiteral("vlc-redesign_%1_%2.deb").arg(version, debArch);
+        addon = QStringLiteral("vlc-redesign-livetv_%1_%2.deb").arg(version, debArch);
+        break;
+    case LinuxPackage::Flatpak:
+        name = QStringLiteral("vlc-redesign-%1-%2.flatpak").arg(version, arch);
+        break;
+    default:
+        return false;
+    }
+    const bool needsAddon = !addon.isEmpty()
+        && QFileInfo::exists(QStringLiteral("/opt/vlc-redesign/lib/vlc/plugins/misc/libiptv_plugin.so"));
+    bool mainFound = false, addonFound = false, sumsFound = false, sigFound = false;
+    for (const QJsonValue asset : release.value(QLatin1String("assets")).toArray()) {
+        const QJsonObject a = asset.toObject();
+        const QString filename = a.value(QLatin1String("name")).toString();
+        const QString url = a.value(QLatin1String("browser_download_url")).toString();
+        if (!trustedUrl(url))
+            continue;
+        const QString path = QStringLiteral("/" VLC_REDESIGN_REPO "/releases/download/")
+                           + tag + QLatin1Char('/') + filename;
+        if (QUrl(url).path() != path)
+            continue;
+        mainFound |= filename == name;
+        addonFound |= filename == addon;
+        sumsFound |= filename == QLatin1String(sumsName);
+        sigFound |= filename == QLatin1String(sumsSignatureName);
+    }
+    return mainFound && (!needsAddon || addonFound) && sumsFound && sigFound;
+}
+#endif
+
 // Where an installer (Windows) or a disk image (macOS) is saved before it is
 // run (downloadInstaller)
 QString installerFolder()
@@ -872,11 +965,19 @@ QString RedesignUpdater::platformName() const
 # else
     QString name = QStringLiteral("Linux x86_64");
 # endif
-    // the package it runs from, when it says so
+    // The package takes precedence over inherited AppImage variables.
+#ifdef __linux__
+    const LinuxPackage package = linuxPackage();
+    if (package == LinuxPackage::Flatpak)
+        name += QStringLiteral(" · Flatpak");
+    else if (package == LinuxPackage::Rpm)
+        name += QStringLiteral(" · RPM");
+    else if (package == LinuxPackage::Deb)
+        name += QStringLiteral(" · DEB");
+    else
+#endif
     if (!runningAppImage().isEmpty())
         name += QStringLiteral(" · AppImage");
-    else if (qEnvironmentVariableIsSet("FLATPAK_ID"))
-        name += QStringLiteral(" · Flatpak");
     return name;
 #endif
 }
@@ -932,6 +1033,8 @@ bool RedesignUpdater::isInstalledCopy() const
     // The installer leaves its uninstaller next to vlc.exe
     return QFileInfo::exists(appDir() + QStringLiteral("/unins000.exe"));
 #elif defined(__linux__)
+    if (linuxPackage() != LinuxPackage::Other)
+        return false;
     // An AppImage the user can replace: the file and its folder writable
     // (the new one is written next to it, then renamed over it)
     const QString image = runningAppImage();
@@ -1125,6 +1228,12 @@ void RedesignUpdater::onRelease(int status, const QByteArray &body)
             }
         }
         if (status == 200 && release.isEmpty()) {
+#ifdef __linux__
+            if (linuxPackage() != LinuxPackage::Other) {
+                setState(Failed, qtr("No compatible package release was found."));
+                return;
+            }
+#endif
             // nothing of this system published yet
             msg_Dbg(m_intf, "update check: no release for this system among the newest");
             m_intf->mainSettings->setValue(keyLastCheck, QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
@@ -1143,6 +1252,15 @@ void RedesignUpdater::onRelease(int status, const QByteArray &body)
     }
     m_intf->mainSettings->setValue(keyLastCheck, QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
 
+#ifdef __linux__
+    if (linuxPackage() != LinuxPackage::Other
+        && (release.value(QLatin1String("draft")).toBool()
+            || release.value(QLatin1String("prerelease")).toBool()
+            || !matchingLinuxRelease(release, linuxPackage()))) {
+        setState(Failed, qtr("No compatible package release was found."));
+        return;
+    }
+#endif
     m_latestVersion = tag.startsWith('v') ? tag.mid(1) : tag;
     m_releaseTitle = release.value(QLatin1String("name")).toString();
     m_summary = summarise(release.value(QLatin1String("body")).toString());
@@ -1329,6 +1447,17 @@ void RedesignUpdater::findSteps(const QJsonArray &releases)
 
 void RedesignUpdater::openReleasePage()
 {
+    // Package-managed installations use their package manager. Open the
+    // selected compatible release, never a URL supplied by release data.
+#ifdef __linux__
+    if (linuxPackage() != LinuxPackage::Other && m_state == Available) {
+        const QString tag = QStringLiteral("v") + m_latestVersion;
+        if (linuxReleaseTag(tag)) {
+            QDesktopServices::openUrl(QUrl(QStringLiteral(VLC_REDESIGN_REPO_URL "/releases/tag/") + tag));
+            return;
+        }
+    }
+#endif
     // Always the page the project names, not a URL from the release data
     QDesktopServices::openUrl(QUrl(QString::fromLatin1(latestReleasePage)));
 }
